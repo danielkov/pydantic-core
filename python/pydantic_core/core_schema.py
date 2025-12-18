@@ -2273,6 +2273,7 @@ class WrapValidatorFunctionSchema(TypedDict, total=False):
     schema: Required[CoreSchema]
     ref: str
     json_schema_input_schema: CoreSchema
+    exactness_aware: bool
     metadata: dict[str, Any]
     serialization: SerSchema
 
@@ -2283,6 +2284,7 @@ def no_info_wrap_validator_function(
     *,
     ref: str | None = None,
     json_schema_input_schema: CoreSchema | None = None,
+    exactness_aware: bool | None = None,
     metadata: dict[str, Any] | None = None,
     serialization: SerSchema | None = None,
 ) -> WrapValidatorFunctionSchema:
@@ -2312,6 +2314,8 @@ def no_info_wrap_validator_function(
         schema: The schema to validate the output of the validator function
         ref: optional unique identifier of the schema, used to reference the schema in other places
         json_schema_input_schema: The core schema to be used to generate the corresponding JSON Schema input type
+        exactness_aware: Whether the function can return a tuple of `(value, Exactness)` to set the exactness level.
+            Defaults to `False` for backwards compatibility.
         metadata: Any other information you want to include with the schema, not used by pydantic-core
         serialization: Custom serialization schema
     """
@@ -2320,6 +2324,7 @@ def no_info_wrap_validator_function(
         function={'type': 'no-info', 'function': function},
         schema=schema,
         json_schema_input_schema=json_schema_input_schema,
+        exactness_aware=exactness_aware,
         ref=ref,
         metadata=metadata,
         serialization=serialization,
@@ -2332,6 +2337,7 @@ def with_info_wrap_validator_function(
     *,
     field_name: str | None = None,
     json_schema_input_schema: CoreSchema | None = None,
+    exactness_aware: bool | None = None,
     ref: str | None = None,
     metadata: dict[str, Any] | None = None,
     serialization: SerSchema | None = None,
@@ -2363,6 +2369,8 @@ def with_info_wrap_validator_function(
         schema: The schema to validate the output of the validator function
         field_name: The name of the field this validator is applied to, if any (deprecated)
         json_schema_input_schema: The core schema to be used to generate the corresponding JSON Schema input type
+        exactness_aware: Whether the function can return a tuple of `(value, Exactness)` to set the exactness level.
+            Defaults to `False` for backwards compatibility.
         ref: optional unique identifier of the schema, used to reference the schema in other places
         metadata: Any other information you want to include with the schema, not used by pydantic-core
         serialization: Custom serialization schema
@@ -2379,6 +2387,7 @@ def with_info_wrap_validator_function(
         function=_dict_not_none(type='with-info', function=function, field_name=field_name),
         schema=schema,
         json_schema_input_schema=json_schema_input_schema,
+        exactness_aware=exactness_aware,
         ref=ref,
         metadata=metadata,
         serialization=serialization,

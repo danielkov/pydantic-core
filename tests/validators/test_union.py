@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 from dirty_equals import IsFloat, IsInt
 
-from pydantic_core import CoreConfig, SchemaError, SchemaValidator, ValidationError, core_schema
+from pydantic_core import CoreConfig, Exactness, SchemaError, SchemaValidator, ValidationError, core_schema
 
 from ..conftest import plain_repr
 
@@ -1427,3 +1427,341 @@ def test_smart_union_wrap_validator_should_not_change_nested_model_field_counts(
     assert isinstance(m, RootModel)
     assert isinstance(m.ab, ModelA)
     assert m.ab.sub.x == 'y'
+
+
+class TestCustomTypeExactnessProtocol:
+    """Tests for the __pydantic_union_exactness__ protocol.
+
+    This protocol allows custom types to override the default exactness
+    behavior during union validation by defining a classmethod that
+    returns an Exactness value.
+    """
+
+    def test_custom_type_exactness_exact_wins(self):
+        """A custom type returning Exactness.exact should win over other matches."""
+
+        class AlwaysExact:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return Exactness.exact
+
+        def always_exact_validator(v):
+            return AlwaysExact(v)
+
+        # Use string input so that both validators have a chance
+        # (int would require coercion from string, not an exact match)
+        # AlwaysExact returns exact, so it should win
+        schema = core_schema.union_schema(
+            [
+                core_schema.int_schema(),  # Would match string '42' with lax coercion
+                core_schema.no_info_after_validator_function(always_exact_validator, core_schema.any_schema()),
+            ]
+        )
+
+        validator = SchemaValidator(schema)
+
+        # String input: int would match via lax coercion, AlwaysExact via any (strict)
+        # But AlwaysExact returns exact, so it should win
+        result = validator.validate_python('42')
+        assert isinstance(result, AlwaysExact)
+        assert result.value == '42'
+
+    def test_custom_type_exactness_lax_loses(self):
+        """A custom type returning Exactness.lax should lose to other exact matches."""
+
+        class AlwaysLax:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return Exactness.lax
+
+        def always_lax_validator(v):
+            return AlwaysLax(v)
+
+        # Union with AlwaysLax first, then int
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(always_lax_validator, core_schema.any_schema()),
+                core_schema.int_schema(),
+            ]
+        )
+
+        validator = SchemaValidator(schema)
+
+        # Int input: AlwaysLax matches first but returns lax exactness
+        # int should win with strict/exact match
+        result = validator.validate_python(42)
+        assert isinstance(result, int)
+        assert result == 42
+
+    def test_custom_type_exactness_none_uses_default(self):
+        """A custom type returning None should use the default exactness behavior."""
+
+        class DefaultExactness:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return None  # Use default behavior
+
+        def default_exactness_validator(v):
+            return DefaultExactness(v)
+
+        # Union with DefaultExactness first (wrapping any), then int
+        # DefaultExactness would match with strict exactness (from any_schema)
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(default_exactness_validator, core_schema.any_schema()),
+                core_schema.int_schema(),
+            ]
+        )
+
+        validator = SchemaValidator(schema)
+
+        # Int input: DefaultExactness returns None, so it uses its underlying exactness (strict from any)
+        # int should win with exact match for int type
+        result = validator.validate_python(42)
+        assert isinstance(result, int)
+        assert result == 42
+
+    def test_custom_type_exactness_receives_validated_value(self):
+        """The __pydantic_union_exactness__ method should receive the validated value."""
+        received_values = []
+
+        class ValueReceiver:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                received_values.append(value)
+                return Exactness.exact
+
+        def value_receiver_validator(v):
+            return ValueReceiver(v * 2)  # Transform the value
+
+        # Need at least 2 choices to avoid auto_collapse optimization
+        # Use auto_collapse=False to ensure union is not collapsed
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(value_receiver_validator, core_schema.int_schema()),
+                core_schema.str_schema(),  # Add another choice to prevent collapse
+            ],
+            auto_collapse=False,
+        )
+
+        validator = SchemaValidator(schema)
+        result = validator.validate_python(21)
+
+        assert isinstance(result, ValueReceiver)
+        assert result.value == 42  # Transformed value
+        assert len(received_values) == 1
+        assert isinstance(received_values[0], ValueReceiver)
+        assert received_values[0].value == 42  # Method received the transformed value
+
+    def test_custom_type_exactness_strict_middle_ground(self):
+        """Test Exactness.strict is between lax and exact."""
+
+        class StrictExactness:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return Exactness.strict
+
+        class LaxExactness:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return Exactness.lax
+
+        def strict_validator(v):
+            return StrictExactness(v)
+
+        def lax_validator(v):
+            return LaxExactness(v)
+
+        # Strict should beat lax
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(lax_validator, core_schema.any_schema()),
+                core_schema.no_info_after_validator_function(strict_validator, core_schema.any_schema()),
+            ]
+        )
+
+        validator = SchemaValidator(schema)
+        result = validator.validate_python('test')
+        assert isinstance(result, StrictExactness)
+
+    def test_custom_type_exactness_with_model_schema(self):
+        """Test custom exactness works with model schemas."""
+
+        class HighPriorityModel:
+            def __init__(self):
+                self.x = None
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return Exactness.exact
+
+        class LowPriorityModel:
+            def __init__(self):
+                self.x = None
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return Exactness.lax
+
+        high_priority_schema = core_schema.model_schema(
+            HighPriorityModel,
+            core_schema.model_fields_schema(fields={'x': core_schema.model_field(core_schema.int_schema())}),
+        )
+
+        low_priority_schema = core_schema.model_schema(
+            LowPriorityModel,
+            core_schema.model_fields_schema(fields={'x': core_schema.model_field(core_schema.int_schema())}),
+        )
+
+        # LowPriorityModel is first in the union but should lose due to lax exactness
+        schema = core_schema.union_schema([low_priority_schema, high_priority_schema])
+
+        validator = SchemaValidator(schema)
+        result = validator.validate_python({'x': 1})
+        assert isinstance(result, HighPriorityModel)
+
+    def test_custom_type_exactness_no_method(self):
+        """Types without __pydantic_union_exactness__ should use default behavior."""
+
+        class NoCustomExactness:
+            def __init__(self, value):
+                self.value = value
+
+        def no_custom_validator(v):
+            return NoCustomExactness(v)
+
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(no_custom_validator, core_schema.any_schema()),
+                core_schema.int_schema(),
+            ]
+        )
+
+        validator = SchemaValidator(schema)
+
+        # Int input: NoCustomExactness wraps any_schema which has strict exactness
+        # int should still win with exact match
+        result = validator.validate_python(42)
+        assert isinstance(result, int)
+        assert result == 42
+
+    def test_custom_type_exactness_invalid_return_type(self):
+        """Test that invalid return types from __pydantic_union_exactness__ raise errors."""
+
+        class InvalidExactness:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                return 'not_an_exactness'  # Invalid return type
+
+        def invalid_validator(v):
+            return InvalidExactness(v)
+
+        # Need at least 2 choices to avoid auto_collapse
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(invalid_validator, core_schema.any_schema()),
+                core_schema.str_schema(),  # Add another choice to prevent collapse
+            ],
+            auto_collapse=False,
+        )
+
+        validator = SchemaValidator(schema)
+
+        with pytest.raises(TypeError):
+            validator.validate_python(42)
+
+    def test_custom_type_exactness_method_raises(self):
+        """Test that errors from __pydantic_union_exactness__ are propagated."""
+
+        class RaisingExactness:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                raise ValueError('Custom error from exactness method')
+
+        def raising_validator(v):
+            return RaisingExactness(v)
+
+        # Need at least 2 choices to avoid auto_collapse
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(raising_validator, core_schema.any_schema()),
+                core_schema.str_schema(),  # Add another choice to prevent collapse
+            ],
+            auto_collapse=False,
+        )
+
+        validator = SchemaValidator(schema)
+
+        with pytest.raises(ValueError, match='Custom error from exactness method'):
+            validator.validate_python(42)
+
+    def test_custom_type_exactness_comparison(self):
+        """Verify Exactness enum ordering works correctly."""
+        assert Exactness.lax < Exactness.strict < Exactness.exact
+        assert Exactness.exact > Exactness.strict > Exactness.lax
+        assert Exactness.lax == Exactness.lax
+        assert Exactness.strict == Exactness.strict
+        assert Exactness.exact == Exactness.exact
+
+    def test_custom_type_exactness_exact_returns_immediately(self):
+        """When custom exactness returns exact without fields_set, validation returns immediately."""
+
+        call_count = [0]
+
+        class AlwaysExact:
+            def __init__(self, value):
+                self.value = value
+
+            @classmethod
+            def __pydantic_union_exactness__(cls, value):
+                call_count[0] += 1
+                return Exactness.exact
+
+        def always_exact_validator(v):
+            return AlwaysExact(v)
+
+        class NeverCalled:
+            def __init__(self, value):
+                pytest.fail('This validator should never be called')
+
+        def never_called_validator(v):
+            return NeverCalled(v)
+
+        # AlwaysExact is first and returns exact, so NeverCalled should never be tried
+        schema = core_schema.union_schema(
+            [
+                core_schema.no_info_after_validator_function(always_exact_validator, core_schema.any_schema()),
+                core_schema.no_info_after_validator_function(never_called_validator, core_schema.any_schema()),
+            ]
+        )
+
+        validator = SchemaValidator(schema)
+        result = validator.validate_python('test')
+
+        assert isinstance(result, AlwaysExact)
+        assert result.value == 'test'
+        assert call_count[0] == 1

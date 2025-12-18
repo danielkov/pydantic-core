@@ -14,6 +14,7 @@ __all__ = [
     'build_info',
     '_recursion_limit',
     'ArgsKwargs',
+    'Exactness',
     'SchemaValidator',
     'SchemaSerializer',
     'Url',
@@ -43,6 +44,39 @@ _recursion_limit: int
 _T = TypeVar('_T', default=Any, covariant=True)
 
 _StringInput: TypeAlias = 'dict[str, _StringInput]'
+
+@final
+class Exactness:
+    """
+    Exactness level used for union validation tie-breaking.
+
+    When validating a union, pydantic-core tries each choice and tracks how "exact"
+    each successful match was. More exact matches are preferred over less exact ones.
+
+    The ordering from least to most exact is: `lax` < `strict` < `exact`
+
+    Attributes:
+        lax: Lax validation - value was coerced/converted (e.g., string "123" -> int 123)
+        strict: Strict validation - value type matched but may have been normalized
+        exact: Exact validation - value was used exactly as provided with no conversion
+    """
+
+    lax: Exactness
+    """Lax validation: value was coerced/converted (e.g., string "123" -> int 123)"""
+    strict: Exactness
+    """Strict validation: value type matched but may have been normalized"""
+    exact: Exactness
+    """Exact validation: value was used exactly as provided with no conversion"""
+
+    def __repr__(self) -> str: ...
+    def __str__(self) -> str: ...
+    def __hash__(self) -> int: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __ne__(self, other: object) -> bool: ...
+    def __lt__(self, other: Exactness) -> bool: ...
+    def __le__(self, other: Exactness) -> bool: ...
+    def __gt__(self, other: Exactness) -> bool: ...
+    def __ge__(self, other: Exactness) -> bool: ...
 
 @final
 class Some(Generic[_T]):

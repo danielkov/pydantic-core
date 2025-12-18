@@ -39,7 +39,7 @@ pub use serializers::{
     to_json, to_jsonable_python, PydanticSerializationError, PydanticSerializationUnexpectedValue, SchemaSerializer,
     WarningsArg,
 };
-pub use validators::{PySome, SchemaValidator};
+pub use validators::{Exactness, PySome, SchemaValidator};
 
 use crate::input::Input;
 
@@ -113,7 +113,7 @@ pub mod _pydantic_core {
 
     #[pymodule_export]
     use crate::{
-        from_json, list_all_errors, to_json, to_jsonable_python, ArgsKwargs, PyMultiHostUrl, PySome, PyUrl,
+        from_json, list_all_errors, to_json, to_jsonable_python, ArgsKwargs, Exactness, PyMultiHostUrl, PySome, PyUrl,
         PydanticCustomError, PydanticKnownError, PydanticOmit, PydanticSerializationError,
         PydanticSerializationUnexpectedValue, PydanticUndefinedType, PydanticUseDefault, SchemaError, SchemaSerializer,
         SchemaValidator, TzInfo, ValidationError,

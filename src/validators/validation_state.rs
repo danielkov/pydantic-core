@@ -11,11 +11,43 @@ use crate::tools::new_py_string;
 
 use super::Extra;
 
+/// Exactness level used for union validation tie-breaking.
+///
+/// When validating a union, pydantic-core tries each choice and tracks how "exact"
+/// each successful match was. More exact matches are preferred over less exact ones.
+///
+/// The ordering from least to most exact is: `lax` < `strict` < `exact`
+#[pyclass(module = "pydantic_core._pydantic_core", eq, eq_int, ord, hash, frozen)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Hash)]
 pub enum Exactness {
-    Lax,
-    Strict,
-    Exact,
+    /// Lax validation: value was coerced/converted (e.g., string "123" -> int 123)
+    #[pyo3(name = "lax")]
+    Lax = 0,
+    /// Strict validation: value type matched but may have been normalized
+    #[pyo3(name = "strict")]
+    Strict = 1,
+    /// Exact validation: value was used exactly as provided with no conversion
+    #[pyo3(name = "exact")]
+    Exact = 2,
+}
+
+#[pymethods]
+impl Exactness {
+    fn __repr__(&self) -> &'static str {
+        match self {
+            Exactness::Lax => "Exactness.lax",
+            Exactness::Strict => "Exactness.strict",
+            Exactness::Exact => "Exactness.exact",
+        }
+    }
+
+    fn __str__(&self) -> &'static str {
+        match self {
+            Exactness::Lax => "lax",
+            Exactness::Strict => "strict",
+            Exactness::Exact => "exact",
+        }
+    }
 }
 
 pub struct ValidationState<'a, 'py> {

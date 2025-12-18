@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::{PyAssertionError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyString};
+use pyo3::types::{PyAny, PyDict, PyString, PyTuple};
 use pyo3::{intern, PyTraverseError, PyVisit};
 
 use crate::errors::{
@@ -16,8 +16,8 @@ use crate::PydanticUseDefault;
 
 use super::generator::InternalValidator;
 use super::{
-    build_validator, BuildValidator, CombinedValidator, DefinitionsBuilder, Extra, InputType, ValidationState,
-    Validator,
+    build_validator, BuildValidator, CombinedValidator, DefinitionsBuilder, Exactness, Extra, InputType,
+    ValidationState, Validator,
 };
 
 struct FunctionInfo {
@@ -301,6 +301,7 @@ pub struct FunctionWrapValidator {
     info_arg: bool,
     hide_input_in_errors: bool,
     validation_error_cause: bool,
+    exactness_aware: bool,
 }
 
 impl BuildValidator for FunctionWrapValidator {
@@ -316,6 +317,7 @@ impl BuildValidator for FunctionWrapValidator {
         let function_info = destructure_function_schema(schema)?;
         let hide_input_in_errors: bool = config.get_as(intern!(py, "hide_input_in_errors"))?.unwrap_or(false);
         let validation_error_cause: bool = config.get_as(intern!(py, "validation_error_cause"))?.unwrap_or(false);
+        let exactness_aware: bool = schema.get_as(intern!(py, "exactness_aware"))?.unwrap_or(false);
         Ok(CombinedValidator::FunctionWrap(Self {
             validator,
             func: function_info.function.clone(),
@@ -328,6 +330,7 @@ impl BuildValidator for FunctionWrapValidator {
             info_arg: function_info.info_arg,
             hide_input_in_errors,
             validation_error_cause,
+            exactness_aware,
         })
         .into())
     }
@@ -363,6 +366,30 @@ impl_py_gc_traverse!(FunctionWrapValidator {
     config
 });
 
+/// Extract value and optional exactness from a result.
+/// When `exactness_aware=True`, checks if result is a tuple of (value, Exactness).
+fn extract_value_and_exactness(
+    py: Python,
+    result: Py<PyAny>,
+    exactness_aware: bool,
+) -> PyResult<(Py<PyAny>, Option<Exactness>)> {
+    if !exactness_aware {
+        return Ok((result, None));
+    }
+
+    let bound = result.bind(py);
+    if let Ok(tuple) = bound.downcast::<PyTuple>() {
+        if tuple.len() == 2 {
+            if let Ok(exactness) = tuple.get_item(1)?.extract::<Exactness>() {
+                return Ok((tuple.get_item(0)?.unbind(), Some(exactness)));
+            }
+        }
+    }
+
+    // Not a (value, exactness) tuple, return as-is
+    Ok((result, None))
+}
+
 impl Validator for FunctionWrapValidator {
     fn validate<'py>(
         &self,
@@ -381,11 +408,21 @@ impl Validator for FunctionWrapValidator {
         };
         let handler = Bound::new(py, handler)?;
         #[allow(clippy::used_underscore_items)]
-        let result = self._validate(handler.as_any(), py, input, state);
+        let result = self._validate(handler.as_any(), py, input, state)?;
+
+        // Extract value and optional exactness from the result
+        let (value, user_exactness) = extract_value_and_exactness(py, result, self.exactness_aware)?;
+
         let handler = handler.borrow();
         state.exactness = handler.validator.exactness;
         state.fields_set_count = handler.validator.fields_set_count;
-        result
+
+        // If the user returned an exactness, floor it with the current state
+        if let Some(exactness) = user_exactness {
+            state.floor_exactness(exactness);
+        }
+
+        Ok(value)
     }
 
     fn validate_assignment<'py>(

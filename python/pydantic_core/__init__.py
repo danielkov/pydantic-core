@@ -7,6 +7,7 @@ from typing_extensions import Sentinel
 
 from ._pydantic_core import (
     ArgsKwargs,
+    Exactness,
     MultiHostUrl,
     PydanticCustomError,
     PydanticKnownError,
@@ -46,6 +47,7 @@ __all__ = [
     'CoreConfig',
     'CoreSchema',
     'CoreSchemaType',
+    'Exactness',
     'SchemaValidator',
     'SchemaSerializer',
     'Some',

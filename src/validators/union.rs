@@ -21,6 +21,29 @@ use super::{
     build_validator, BuildValidator, CombinedValidator, DefinitionsBuilder, Exactness, ValidationState, Validator,
 };
 
+/// Check for and call the custom exactness method (`__pydantic_union_exactness__`) on validated values.
+///
+/// This allows Python types to override the default exactness behavior during union validation
+/// by defining a classmethod that returns an `Exactness` value.
+///
+/// Returns `Ok(Some(exactness))` if the method exists and returns a valid Exactness value,
+/// `Ok(None)` if the method doesn't exist or returns None,
+/// or an error if the method call fails or returns an invalid type.
+fn get_custom_exactness(py: Python, value: &Py<PyAny>) -> PyResult<Option<Exactness>> {
+    use pyo3::types::PyAnyMethods;
+    let value_type = value.bind(py).get_type();
+    if let Ok(method) = value_type.getattr(intern!(py, "__pydantic_union_exactness__")) {
+        if !PyAnyMethods::is_none(&method) {
+            let result = method.call1((value,))?;
+            if PyAnyMethods::is_none(&result) {
+                return Ok(None);
+            }
+            return result.extract::<Exactness>().map(Some);
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Debug)]
 enum UnionMode {
     Smart,
@@ -118,44 +141,50 @@ impl UnionValidator {
             state.fields_set_count = None;
             let result = choice.validate(py, input, state);
             match result {
-                Ok(new_success) => match (state.exactness, state.fields_set_count) {
-                    (Some(Exactness::Exact), None) => {
-                        // exact match with no fields set data, return immediately
-                        return {
-                            // exact match, return, restore any previous exactness
-                            state.exactness = old_exactness;
-                            state.fields_set_count = old_fields_set_count;
-                            Ok(new_success)
-                        };
-                    }
-                    _ => {
-                        // success should always have an exactness
-                        debug_assert_ne!(state.exactness, None);
+                Ok(new_success) => {
+                    // Check for custom exactness override via __pydantic_union_exactness__ protocol
+                    let custom_exactness = get_custom_exactness(py, &new_success)?;
+                    let effective_exactness = custom_exactness.or(state.exactness);
 
-                        let new_exactness = state.exactness.unwrap_or(Exactness::Lax);
-                        let new_fields_set_count = state.fields_set_count;
+                    match (effective_exactness, state.fields_set_count) {
+                        (Some(Exactness::Exact), None) => {
+                            // exact match with no fields set data, return immediately
+                            return {
+                                // exact match, return, restore any previous exactness
+                                state.exactness = old_exactness;
+                                state.fields_set_count = old_fields_set_count;
+                                Ok(new_success)
+                            };
+                        }
+                        _ => {
+                            // success should always have an exactness
+                            debug_assert_ne!(effective_exactness, None);
 
-                        // we use both the exactness and the fields_set_count to determine the best union member match
-                        // if fields_set_count is available for the current best match and the new candidate, we use this
-                        // as the primary metric. If the new fields_set_count is greater, the new candidate is better.
-                        // if the fields_set_count is the same, we use the exactness as a tie breaker to determine the best match.
-                        // if the fields_set_count is not available for either the current best match or the new candidate,
-                        // we use the exactness to determine the best match.
-                        let new_success_is_best_match: bool =
-                            best_match
-                                .as_ref()
-                                .map_or(true, |(_, cur_exactness, cur_fields_set_count)| {
-                                    match (*cur_fields_set_count, new_fields_set_count) {
-                                        (Some(cur), Some(new)) if cur != new => cur < new,
-                                        _ => *cur_exactness < new_exactness,
-                                    }
-                                });
+                            let new_exactness = effective_exactness.unwrap_or(Exactness::Lax);
+                            let new_fields_set_count = state.fields_set_count;
 
-                        if new_success_is_best_match {
-                            best_match = Some((new_success, new_exactness, new_fields_set_count));
+                            // we use both the exactness and the fields_set_count to determine the best union member match
+                            // if fields_set_count is available for the current best match and the new candidate, we use this
+                            // as the primary metric. If the new fields_set_count is greater, the new candidate is better.
+                            // if the fields_set_count is the same, we use the exactness as a tie breaker to determine the best match.
+                            // if the fields_set_count is not available for either the current best match or the new candidate,
+                            // we use the exactness to determine the best match.
+                            let new_success_is_best_match: bool =
+                                best_match
+                                    .as_ref()
+                                    .map_or(true, |(_, cur_exactness, cur_fields_set_count)| {
+                                        match (*cur_fields_set_count, new_fields_set_count) {
+                                            (Some(cur), Some(new)) if cur != new => cur < new,
+                                            _ => *cur_exactness < new_exactness,
+                                        }
+                                    });
+
+                            if new_success_is_best_match {
+                                best_match = Some((new_success, new_exactness, new_fields_set_count));
+                            }
                         }
                     }
-                },
+                }
                 Err(ValError::LineErrors(lines)) => {
                     // if we don't yet know this validation will succeed, record the error
                     if best_match.is_none() {

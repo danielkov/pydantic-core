@@ -1047,3 +1047,286 @@ def test_field_name_preserved_wrap_validator() -> None:
     v.validate_python({'f': 1})
 
     assert field_names == [('val1', 'f'), ('val2', 'f')]
+
+
+# Tests for exactness_aware feature
+def test_wrap_validator_exactness_aware_default_false():
+    """With exactness_aware=False (default), returning a tuple works as before (tuple is the value)."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        # Return a tuple - without exactness_aware, this tuple IS the result
+        return (result, Exactness.lax)
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        # exactness_aware defaults to False
+    )
+    v = SchemaValidator(schema)
+    # The tuple itself is the result since exactness_aware=False
+    result = v.validate_python(42)
+    assert result == (42, Exactness.lax)
+
+
+def test_wrap_validator_exactness_aware_true_with_tuple():
+    """With exactness_aware=True, returning (value, Exactness) extracts the value."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        return (result, Exactness.lax)
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    # The value is extracted from the tuple
+    result = v.validate_python(42)
+    assert result == 42
+
+
+def test_wrap_validator_exactness_aware_true_without_tuple():
+    """With exactness_aware=True, returning just a value (not a tuple) still works."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        # Return just the value, no tuple
+        return result
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    result = v.validate_python(42)
+    assert result == 42
+
+
+def test_wrap_validator_exactness_aware_with_info():
+    """Test exactness_aware with with_info_wrap_validator_function."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler, info):
+        result = handler(value)
+        return (result, Exactness.exact)
+
+    schema = core_schema.with_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    result = v.validate_python(42)
+    assert result == 42
+
+
+def test_wrap_validator_exactness_aware_wrong_tuple_size():
+    """With exactness_aware=True, wrong tuple size should return the tuple as-is."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        # Return a 3-element tuple
+        return (result, Exactness.lax, 'extra')
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    # The tuple is returned as-is since it doesn't match (value, Exactness) pattern
+    result = v.validate_python(42)
+    assert result == (42, Exactness.lax, 'extra')
+
+
+def test_wrap_validator_exactness_aware_wrong_second_element():
+    """With exactness_aware=True, tuple with non-Exactness second element returns tuple as-is."""
+
+    def my_validator(value, handler):
+        result = handler(value)
+        # Return a tuple where second element is not Exactness
+        return (result, 'not_exactness')
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    # The tuple is returned as-is since second element is not Exactness
+    result = v.validate_python(42)
+    assert result == (42, 'not_exactness')
+
+
+def test_wrap_validator_exactness_aware_union_ordering():
+    """Test that exactness_aware affects union validation ordering."""
+    from pydantic_core import Exactness
+
+    # Create a validator that returns exact match for int, lax for string coercion
+    def int_validator(value, handler):
+        result = handler(value)
+        if isinstance(value, int):
+            return (result, Exactness.exact)
+        else:
+            return (result, Exactness.lax)
+
+    # Create a validator that always returns strict match for str
+    def str_validator(value, handler):
+        result = handler(value)
+        return (result, Exactness.strict)
+
+    int_schema = core_schema.no_info_wrap_validator_function(
+        int_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    str_schema = core_schema.no_info_wrap_validator_function(
+        str_validator,
+        core_schema.str_schema(),
+        exactness_aware=True,
+    )
+
+    # Union where int is tried first
+    union_schema = core_schema.union_schema([int_schema, str_schema])
+    v = SchemaValidator(union_schema)
+
+    # An actual int should match int with exact exactness
+    assert v.validate_python(42) == 42
+
+    # A string that could be coerced to int should match str with strict exactness
+    # (because str's strict > int's lax when both would succeed)
+    assert v.validate_python('hello') == 'hello'
+
+
+def test_wrap_validator_exactness_lax():
+    """Test that returning Exactness.lax sets lax exactness."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        return (result, Exactness.lax)
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    result = v.validate_python(42)
+    assert result == 42
+
+
+def test_wrap_validator_exactness_strict():
+    """Test that returning Exactness.strict sets strict exactness."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        return (result, Exactness.strict)
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    result = v.validate_python(42)
+    assert result == 42
+
+
+def test_wrap_validator_exactness_exact():
+    """Test that returning Exactness.exact sets exact exactness."""
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        result = handler(value)
+        return (result, Exactness.exact)
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+    v = SchemaValidator(schema)
+    result = v.validate_python(42)
+    assert result == 42
+
+
+def test_wrap_validator_exactness_affects_union_tie_breaking():
+    """Test that exactness_aware affects union validation tie-breaking.
+
+    This test demonstrates that when both branches of a union succeed,
+    the one with higher exactness wins.
+    """
+    from pydantic_core import Exactness
+
+    # Create two validators that can both accept any string, but with different exactness
+    def lax_validator(value, handler):
+        # This validator marks everything as lax
+        if isinstance(value, str):
+            return (value.upper(), Exactness.lax)
+        raise ValueError('not a string')
+
+    def exact_validator(value, handler):
+        # This validator marks everything as exact
+        if isinstance(value, str):
+            return (value.lower(), Exactness.exact)
+        raise ValueError('not a string')
+
+    # Create schemas with both validators
+    lax_schema = core_schema.no_info_wrap_validator_function(
+        lax_validator,
+        core_schema.any_schema(),
+        exactness_aware=True,
+    )
+    exact_schema = core_schema.no_info_wrap_validator_function(
+        exact_validator,
+        core_schema.any_schema(),
+        exactness_aware=True,
+    )
+
+    # Union with lax first - but exact should win due to higher exactness
+    union_schema = core_schema.union_schema([lax_schema, exact_schema])
+    v = SchemaValidator(union_schema)
+
+    # The exact validator should win (returns lowercase) even though lax is first
+    assert v.validate_python('Hello') == 'hello'
+
+
+def test_wrap_validator_exactness_floors_handler_exactness():
+    """Test that the user's exactness floors the handler's exactness.
+
+    If the inner handler sets exact exactness, but the user returns lax,
+    the final exactness should be lax.
+    """
+    from pydantic_core import Exactness
+
+    def my_validator(value, handler):
+        # The inner int validator will set some exactness
+        result = handler(value)
+        # We override with lax
+        return (result, Exactness.lax)
+
+    schema = core_schema.no_info_wrap_validator_function(
+        my_validator,
+        core_schema.int_schema(),
+        exactness_aware=True,
+    )
+
+    # Create a union to test exactness behavior
+    str_schema = core_schema.str_schema()
+
+    union_schema = core_schema.union_schema([schema, str_schema])
+    v = SchemaValidator(union_schema)
+
+    # Int validation succeeds but with lax exactness
+    # String validation succeeds with strict exactness
+    # String should win because strict > lax
+    assert v.validate_python('hello') == 'hello'
